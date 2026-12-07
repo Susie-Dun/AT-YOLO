@@ -49,6 +49,7 @@ __all__ = (
     "HGBlock",
     "HGStem",
     "ImagePoolingAttn",
+    "MultiBranchFusion",
     "Proto",
     "RepC3",
     "RepNCSPELAN4",
@@ -1609,6 +1610,60 @@ class FSAM(nn.Module):
         mag = torch.abs(xf)
         attn = self.act(self.cv(torch.cat([torch.mean(mag, 1, keepdim=True), torch.max(mag, 1, keepdim=True)[0]], 1)))
         return torch.fft.ifft2(xf * attn, norm="ortho").real + x
+
+
+class MultiBranchFusion(nn.Module):
+    """Local, large-kernel and global dual-domain multi-branch fusion module.
+
+    Projects the input, then splits it along the channel dimension so that only a fraction undergoes
+    the heavy transform while the remainder is kept as an identity bypass. The transformed part is
+    modeled by parallel local-detail, multi-direction large-kernel and global frequency-attention
+    branches fused by element-wise summation.
+
+    Attributes:
+        c (int): Number of channels sent through the heavy transform.
+        proj (Conv): 1x1 Conv-BN-SiLU projection.
+        reduce (nn.Sequential): 1x1 convolution followed by GELU.
+        local (Conv): 3x3 depthwise convolution capturing local detail.
+        lk_h (Conv): Horizontal 1x7 depthwise large-kernel convolution.
+        lk_v (Conv): Vertical 7x1 depthwise large-kernel convolution.
+        lk (Conv): 7x7 depthwise large-kernel convolution.
+        global_ (nn.Sequential): DCAM and FSAM global dual-domain enhancement.
+        fuse (Conv): Final 1x1 convolution fusing the transformed and bypass features.
+    """
+
+    def __init__(self, c1: int, r: float = 0.25):
+        """Initialize MultiBranchFusion module.
+
+        Args:
+            c1 (int): Number of input and output channels.
+            r (float): Fraction of channels sent through the heavy transform.
+        """
+        super().__init__()
+        self.c = max(1, int(c1 * r))
+        self.proj = Conv(c1, c1, 1)
+        self.reduce = nn.Sequential(Conv(self.c, self.c, 1), nn.GELU())
+        self.local = Conv(self.c, self.c, 3, 1, g=self.c)
+        self.lk_h = Conv(self.c, self.c, (1, 7), 1, g=self.c)
+        self.lk_v = Conv(self.c, self.c, (7, 1), 1, g=self.c)
+        self.lk = Conv(self.c, self.c, (7, 7), 1, g=self.c)
+        self.global_ = nn.Sequential(DCAM(self.c), FSAM(self.c))
+        self.fuse = Conv(c1, c1, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply multi-branch fusion to the input tensor.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (B, c1, H, W).
+
+        Returns:
+            (torch.Tensor): Fused output tensor of shape (B, c1, H, W).
+        """
+        y = self.proj(x)
+        a, b = y.split([self.c, y.shape[1] - self.c], dim=1)
+        a = self.reduce(a)
+        a = a + self.local(a) + self.lk_h(a) + self.lk_v(a) + self.lk(a) + self.global_(a)
+        return self.fuse(torch.cat([a, b], dim=1))
 
 
 class SCDown(nn.Module):
