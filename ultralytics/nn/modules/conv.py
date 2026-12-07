@@ -23,6 +23,7 @@ __all__ = (
     "Index",
     "LightConv",
     "RepConv",
+    "SPDConv",
     "SpatialAttention",
 )
 
@@ -351,6 +352,46 @@ class GhostConv(nn.Module):
         """
         y = self.cv1(x)
         return torch.cat((y, self.cv2(y)), 1)
+
+
+class SPDConv(nn.Module):
+    """Space-to-depth convolution module for lossless 2x downsampling.
+
+    Rearranges the input spatial sub-pixels into the channel dimension via space-to-depth
+    (`nn.PixelUnshuffle`) before a convolution, preserving the fine-grained spatial detail that a
+    strided convolution would otherwise discard.
+
+    Attributes:
+        spd (nn.PixelUnshuffle): Space-to-depth rearrangement with a downscale factor of 2.
+        conv (Conv): Convolution layer projecting the 4x expanded channels to `c2`.
+    """
+
+    def __init__(self, c1, c2, k=3, s=1, p=None, g=1, act=True):
+        """Initialize SPDConv layer with given parameters.
+
+        Args:
+            c1 (int): Number of input channels.
+            c2 (int): Number of output channels.
+            k (int): Kernel size.
+            s (int): Stride.
+            p (int, optional): Padding.
+            g (int): Groups.
+            act (bool | nn.Module): Activation function.
+        """
+        super().__init__()
+        self.spd = nn.PixelUnshuffle(2)
+        self.conv = Conv(c1 * 4, c2, k, s, p, g, act=act)
+
+    def forward(self, x):
+        """Apply space-to-depth rearrangement and convolution to the input tensor.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (B, c1, H, W).
+
+        Returns:
+            (torch.Tensor): Downsampled output tensor of shape (B, c2, H/2, W/2).
+        """
+        return self.conv(self.spd(x))
 
 
 class RepConv(nn.Module):
