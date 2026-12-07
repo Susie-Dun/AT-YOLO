@@ -44,6 +44,7 @@ __all__ = (
     "CBLinear",
     "ContrastiveHead",
     "DCAM",
+    "FSAM",
     "GhostBottleneck",
     "HGBlock",
     "HGStem",
@@ -1568,6 +1569,46 @@ class DCAM(nn.Module):
         xf = torch.fft.fft2(x, norm="ortho")
         w = self.fc(self.pool(torch.abs(xf)))
         return torch.fft.ifft2(xf * w, norm="ortho").real + x
+
+
+class FSAM(nn.Module):
+    """Frequency-spatial attention module.
+
+    Computes a spatial attention mask from the magnitude spectrum of the 2D FFT of the input and
+    reweights the frequency components before transforming back to the spatial domain, enhancing the
+    feature responses jointly in the frequency and spatial dimensions.
+
+    Attributes:
+        cv (nn.Conv2d): Convolution layer mapping channel statistics to a spatial attention map.
+        act (nn.Sigmoid): Sigmoid activation for the spatial attention weights.
+    """
+
+    def __init__(self, c1: int, k: int = 7):
+        """Initialize FSAM module.
+
+        Args:
+            c1 (int): Number of input and output channels.
+            k (int): Kernel size (3 or 7) for the spatial attention convolution.
+        """
+        super().__init__()
+        assert k in {3, 7}, "kernel size must be 3 or 7"
+        padding = 3 if k == 7 else 1
+        self.cv = nn.Conv2d(2, 1, k, 1, padding, bias=False)
+        self.act = nn.Sigmoid()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply frequency-domain spatial attention to the input tensor.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (B, c1, H, W).
+
+        Returns:
+            (torch.Tensor): Output tensor with enhanced spatial responses of shape (B, c1, H, W).
+        """
+        xf = torch.fft.fft2(x, norm="ortho")
+        mag = torch.abs(xf)
+        attn = self.act(self.cv(torch.cat([torch.mean(mag, 1, keepdim=True), torch.max(mag, 1, keepdim=True)[0]], 1)))
+        return torch.fft.ifft2(xf * attn, norm="ortho").real + x
 
 
 class SCDown(nn.Module):
