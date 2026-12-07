@@ -43,6 +43,7 @@ __all__ = (
     "CBFuse",
     "CBLinear",
     "ContrastiveHead",
+    "DCAM",
     "GhostBottleneck",
     "HGBlock",
     "HGStem",
@@ -1531,6 +1532,42 @@ class C2fPSA(C2f):
         assert c1 == c2
         super().__init__(c1, c2, n=n, e=e)
         self.m = nn.ModuleList(PSABlock(self.c, attn_ratio=0.5, num_heads=max(self.c // 64, 1)) for _ in range(n))
+
+
+class DCAM(nn.Module):
+    """Dual-domain channel attention module operating in the frequency domain.
+
+    Computes a channel attention mask from the magnitude spectrum of the 2D FFT of the input and
+    reweights the frequency components before transforming back to the spatial domain, enhancing the
+    channel responses jointly in the frequency and channel dimensions.
+
+    Attributes:
+        pool (nn.AdaptiveAvgPool2d): Global average pooling over the frequency magnitude.
+        fc (nn.Sequential): Channel weight projection followed by a sigmoid activation.
+    """
+
+    def __init__(self, c1: int):
+        """Initialize DCAM module.
+
+        Args:
+            c1 (int): Number of input and output channels.
+        """
+        super().__init__()
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.fc = nn.Sequential(nn.Conv2d(c1, c1, 1, 1, 0, bias=False), nn.Sigmoid())
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply frequency-domain channel attention to the input tensor.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (B, c1, H, W).
+
+        Returns:
+            (torch.Tensor): Output tensor with enhanced channel responses of shape (B, c1, H, W).
+        """
+        xf = torch.fft.fft2(x, norm="ortho")
+        w = self.fc(self.pool(torch.abs(xf)))
+        return torch.fft.ifft2(xf * w, norm="ortho").real + x
 
 
 class SCDown(nn.Module):
