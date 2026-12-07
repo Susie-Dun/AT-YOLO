@@ -11,7 +11,7 @@ from torch import nn
 
 from ultralytics.utils.torch_utils import fuse_conv_and_bn
 
-from .conv import Conv, DWConv, GhostConv, LightConv, RepConv, autopad
+from .conv import Conv, DWConv, GhostConv, LightConv, RepConv, SPDConv, autopad
 from .transformer import TransformerBlock
 
 __all__ = (
@@ -44,6 +44,7 @@ __all__ = (
     "CBLinear",
     "ContrastiveHead",
     "DCAM",
+    "FDI",
     "FSAM",
     "GhostBottleneck",
     "HGBlock",
@@ -1664,6 +1665,41 @@ class MultiBranchFusion(nn.Module):
         a = self.reduce(a)
         a = a + self.local(a) + self.lk_h(a) + self.lk_v(a) + self.lk(a) + self.global_(a)
         return self.fuse(torch.cat([a, b], dim=1))
+
+
+class FDI(nn.Module):
+    """Fine-grained detail injection module for P2-to-P3 feature injection.
+
+    Downsamples a shallow backbone P2 feature to the P3 scale with a space-to-depth convolution and
+    enhances it through multi-branch fusion, so that shallow detail can be injected into the P3
+    prediction path without adding an extra P2 detection head.
+
+    Attributes:
+        spd (SPDConv): Space-to-depth convolution aligning the P2 feature to the P3 scale.
+        fusion (MultiBranchFusion): Local, large-kernel and global dual-domain fusion.
+    """
+
+    def __init__(self, c1: int, c2: int):
+        """Initialize FDI module.
+
+        Args:
+            c1 (int): Number of input channels of the shallow P2 feature.
+            c2 (int): Number of output channels aligned to the P3 scale.
+        """
+        super().__init__()
+        self.spd = SPDConv(c1, c2)
+        self.fusion = MultiBranchFusion(c2)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply space-to-depth downsampling and multi-branch fusion to the input feature.
+
+        Args:
+            x (torch.Tensor): Shallow P2 feature of shape (B, c1, 2H, 2W).
+
+        Returns:
+            (torch.Tensor): Enhanced P3-scale feature of shape (B, c2, H, W).
+        """
+        return self.fusion(self.spd(x))
 
 
 class SCDown(nn.Module):
