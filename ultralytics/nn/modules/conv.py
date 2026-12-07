@@ -16,6 +16,8 @@ __all__ = (
     "Conv",
     "Conv2",
     "ConvTranspose",
+    "DSConv",
+    "DSPWConv",
     "DWConv",
     "DWConvTranspose2d",
     "Focus",
@@ -184,6 +186,81 @@ class LightConv(nn.Module):
             (torch.Tensor): Output tensor.
         """
         return self.conv2(self.conv1(x))
+
+
+class DSConv(nn.Module):
+    """Depthwise separable convolution module with non-strided depthwise and pointwise convolutions.
+
+    Attributes:
+        dw (DWConv): Depthwise convolution layer.
+        pw (Conv): Pointwise convolution layer.
+    """
+
+    def __init__(self, c1, c2, k=3, s=1, act=True):
+        """Initialize DSConv layer with given parameters.
+
+        Args:
+            c1 (int): Number of input channels.
+            c2 (int): Number of output channels.
+            k (int): Kernel size for the depthwise convolution.
+            s (int): Stride.
+            act (bool | nn.Module): Activation function.
+        """
+        super().__init__()
+        self.dw = DWConv(c1, c1, k, s, act=act)
+        self.pw = Conv(c1, c2, 1, 1, act=act)
+
+    def forward(self, x):
+        """Apply depthwise and pointwise convolutions to the input tensor.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (B, c1, H, W).
+
+        Returns:
+            (torch.Tensor): Output tensor of shape (B, c2, H, W).
+        """
+        return self.pw(self.dw(x))
+
+
+class DSPWConv(nn.Module):
+    """Depthwise-SPD-pointwise convolution module for lossless 2x downsampling.
+
+    Combines a non-strided depthwise separable convolution, space-to-depth (SPD) rearrangement and a
+    final pointwise convolution to downsample spatial features while preserving small-object detail.
+    With ``act=True`` the output is followed by BN-SiLU (DSPWConv-2); with ``act=False`` it is linear
+    (DSPWConv-1).
+
+    Attributes:
+        dw (DWConv): Non-strided depthwise convolution.
+        pw1 (Conv): Pointwise convolution for channel fusion.
+        spd (nn.PixelUnshuffle): Space-to-depth rearrangement with a downscale factor of 2.
+        pw2 (Conv): Final pointwise convolution projecting the 4x expanded channels to `c2`.
+    """
+
+    def __init__(self, c1, c2, act=True):
+        """Initialize DSPWConv layer with given parameters.
+
+        Args:
+            c1 (int): Number of input channels.
+            c2 (int): Number of output channels.
+            act (bool | nn.Module): Final activation function (True for DSPWConv-2, False for DSPWConv-1).
+        """
+        super().__init__()
+        self.dw = DWConv(c1, c1, 3, 1, act=True)
+        self.pw1 = Conv(c1, c1, 1, 1, act=True)
+        self.spd = nn.PixelUnshuffle(2)
+        self.pw2 = Conv(c1 * 4, c2, 1, 1, act=act)
+
+    def forward(self, x):
+        """Apply DSConv, space-to-depth and pointwise convolution to the input tensor.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (B, c1, H, W).
+
+        Returns:
+            (torch.Tensor): Downsampled output tensor of shape (B, c2, H/2, W/2).
+        """
+        return self.pw2(self.spd(self.pw1(self.dw(x))))
 
 
 class DWConv(Conv):
